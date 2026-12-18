@@ -17,6 +17,7 @@ It is free, open source and unofficial. It is not made, supported or endorsed by
 - Hand the lighting back to the monitor's own settings whenever you like
 - Remember your choice and put it back after a restart, or when your Mac or monitor wakes up
 - Open automatically when you log in, if you switch that on
+- Appear in **Home Assistant** as a colour light, so you can control it from dashboards, automations and voice assistants, and from Apple Home, Google Home or Alexa through Home Assistant
 - A command-line tool, `evnia`, for scripts, Shortcuts and automation
 
 ## What you need
@@ -79,6 +80,56 @@ Click the rainbow icon in the menu bar.
 
 Effects keep running while Evnia Lights is open. Quitting the app stops them.
 
+## Home Assistant
+
+Evnia Lights can add the monitor lighting to Home Assistant as a colour light, with brightness and the Rainbow, Breathe and Monitor settings effects. You can then use it in dashboards, scenes and automations like any other light. For example, you can turn it blue when a meeting starts, or off when you leave the room.
+
+It connects over MQTT, using Home Assistant's automatic discovery, so there is nothing to configure in YAML.
+
+### Before you start
+
+You need an MQTT broker that Home Assistant uses. Most people use the **Mosquitto broker** add-on:
+
+1. In Home Assistant, go to **Settings**, **Add-ons**, **Add-on store**, and install **Mosquitto broker**. Start it.
+2. Go to **Settings**, **Devices & services**. Home Assistant will offer to set up **MQTT**. Accept it.
+3. Create a login for Evnia Lights to use. The simplest way is a new Home Assistant user, for example `evnia`, under **Settings**, **People**, **Users** (you may need to turn on **Advanced mode** in your profile to see Users). The Mosquitto add-on accepts Home Assistant user logins.
+
+### Connect Evnia Lights
+
+1. Click the rainbow icon and switch on **Share with Home Assistant**.
+2. Under **MQTT broker settings**, enter:
+   - **Broker address**: your Home Assistant's address, such as `homeassistant.local` or its IP address
+   - **Port**: `1883` (or `8883` with **Use TLS** if your broker is set up for it)
+   - **Username** and **Password**: the login from step 3 above
+3. Click **Save and connect**. The dot turns green when it's connected.
+
+A new device called **Evnia Ambiglow** then appears in Home Assistant under the MQTT integration, with a light entity, usually `light.evnia_ambiglow`.
+
+The password is stored in your Mac's keychain. After you update Evnia Lights, macOS may ask whether it can use that saved password. Choose **Always Allow**.
+
+### What Home Assistant sees
+
+| In Home Assistant | On the monitor |
+|---|---|
+| Turn on, with a colour | That solid colour |
+| Brightness | Dims or brightens the current colour or effect |
+| Effect: Rainbow | Rolling rainbow |
+| Effect: Breathe | Slow pulse in the current colour |
+| Effect: Monitor settings | Hands the lighting back to the monitor's own menu |
+| Turn off | Lights off |
+
+Changes made in the menu bar app show up in Home Assistant too.
+
+The light shows as **unavailable** in Home Assistant whenever it can't be controlled: when the Mac is asleep or off, Evnia Lights isn't running, or the monitor's USB link isn't connected. Switching on **Open at login** keeps it available whenever your Mac is on.
+
+### Apple Home, Google Home and Alexa
+
+Once the light is in Home Assistant, Home Assistant can share it with other systems. For Apple Home, add Home Assistant's **HomeKit Bridge** integration and include `light.evnia_ambiglow`. It then appears in the Home app and Siri as a colour light. Google Home and Alexa work the same way through Home Assistant Cloud or their own Home Assistant integrations.
+
+### Turning it off
+
+Switching off **Share with Home Assistant** removes the device from Home Assistant.
+
 ## Command-line tool
 
 The app contains a command-line tool called `evnia`. To use it from Terminal, link it onto your path:
@@ -114,6 +165,10 @@ The tool returns exit code 0 on success and 1 on failure, so it works well in sc
 
 **"Open at login" won't turn on.** Make sure Evnia Lights is in your Applications folder, then try again.
 
+**Home Assistant says "Wrong username or password" or "Not authorised".** Check the login under **MQTT broker settings**. If you use the Mosquitto add-on, a Home Assistant user's username and password work. Restart the add-on after creating a new user if it still refuses.
+
+**Home Assistant says it can't reach the broker.** Check the broker address and port. Try the IP address of your Home Assistant instead of `homeassistant.local`.
+
 **An effect stopped on its own.** This happens if the monitor sleeps or the cable is unplugged. Press the refresh arrow and the app will pick up where it left off.
 
 ## Other monitors
@@ -130,6 +185,8 @@ The monitor's lighting is run by an ENE KB7730 controller that appears to the Ma
 
 The first time Evnia Lights takes over the lights, it saves a copy of the monitor's own lighting state to `~/.config/evnia/baseline.bin`. **Monitor's own settings** writes that copy back.
 
+For Home Assistant, the app keeps one connection open to your MQTT broker, announces the light using Home Assistant's MQTT discovery, and listens for commands on its own topic. Each Mac running Evnia Lights appears as its own device.
+
 No drivers, background services or system changes are installed. Your preferences are stored in the app's standard macOS preferences file.
 
 ## Build from source
@@ -143,10 +200,11 @@ make release        # builds build/Evnia Lights.app and the DMG
 make && sudo make install   # or just the command-line tool, into /usr/local/bin
 ```
 
-The code is small and kept in four files:
+The code is small and kept in a handful of files:
 
 - `evnia.c` is the command-line tool that talks to the monitor
 - `app/EvniaLights.swift` is the menu bar app
+- `app/HomeAssistant.swift` and `app/MQTT.swift` add the Home Assistant connection
 - `tools/make-icon.swift` draws the icon
 - `scripts/build-release.sh` builds the universal app and DMG
 

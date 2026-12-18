@@ -23,7 +23,7 @@ clang -O2 -Wall -Wextra -arch arm64 -arch x86_64 -mmacosx-version-min="$MIN_MACO
 echo "Building the menu bar app"
 for arch in arm64 x86_64; do
     swiftc -O -parse-as-library -target "$arch-apple-macos$MIN_MACOS" \
-        -o "$BUILD/EvniaLights-$arch" app/EvniaLights.swift
+        -o "$BUILD/EvniaLights-$arch" app/*.swift
 done
 lipo -create -output "$APP/Contents/MacOS/EvniaLights" "$BUILD/EvniaLights-arm64" "$BUILD/EvniaLights-x86_64"
 rm "$BUILD/EvniaLights-arm64" "$BUILD/EvniaLights-x86_64"
