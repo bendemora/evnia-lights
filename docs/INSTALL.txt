@@ -1,0 +1,22 @@
+EVNIA LIGHTS: HOW TO INSTALL
+
+1. Drag "Evnia Lights" onto the "Applications" folder in this window.
+
+2. Open Evnia Lights from your Applications folder.
+
+3. The first time, macOS will say it can't verify the app, because this free
+   community app isn't signed with a paid Apple Developer ID. To allow it once:
+     - Click Done on the warning.
+     - Open System Settings, then Privacy & Security.
+     - Scroll down to Security and click "Open Anyway" next to Evnia Lights.
+     - Enter your Mac password and click Open.
+
+4. A rainbow icon appears in your menu bar. Click it to control the lights.
+
+The Mac must have a USB data connection to the monitor. Connect the square
+USB-B port on the back of the monitor to your Mac. A video cable alone is
+not enough.
+
+Full instructions and help: https://github.com/bendemora/evnia-lights
+
+Evnia Lights is unofficial and is not affiliated with or endorsed by Philips.

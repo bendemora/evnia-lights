@@ -1,29 +1,63 @@
-// Evnia Lights: a menu bar front end for the `evnia` command-line tool.
+// Evnia Lights: a menu bar app for the Ambiglow lighting on a Philips Evnia 49M2C8900.
+// It drives the bundled `evnia` command-line tool, which talks to the monitor over USB.
 
 import AppKit
 import ServiceManagement
 import SwiftUI
 
-private let evniaPath = "/opt/homebrew/bin/evnia"
+let projectURL = URL(string: "https://github.com/bendemora/evnia-lights")!
 
-private let presets: [(name: String, hex: String)] = [
+// MARK: - Colours
+
+let presets: [(name: String, hex: String)] = [
     ("White", "FFFFFF"), ("Warm", "FF9A3C"), ("Red", "FF0000"), ("Orange", "FF5A00"),
     ("Yellow", "FFC800"), ("Green", "00FF00"), ("Cyan", "00FFFF"), ("Blue", "0000FF"),
     ("Purple", "8000FF"), ("Pink", "FF2080"), ("Magenta", "FF00FF"),
 ]
 
-private func color(fromHex hex: String) -> Color {
+func color(fromHex hex: String) -> Color {
     let v = Int(hex, radix: 16) ?? 0
     return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255,
                  blue: Double(v & 0xFF) / 255)
 }
 
-private func hex(from color: Color) -> String {
+func hex(from color: Color) -> String {
     let c = NSColor(color).usingColorSpace(.sRGB) ?? .white
-    let r = Int((c.redComponent * 255).rounded()), g = Int((c.greenComponent * 255).rounded())
-    let b = Int((c.blueComponent * 255).rounded())
-    return String(format: "%02X%02X%02X", max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+    func byte(_ x: CGFloat) -> Int { max(0, min(255, Int((x * 255).rounded()))) }
+    return String(format: "%02X%02X%02X", byte(c.redComponent), byte(c.greenComponent), byte(c.blueComponent))
 }
+
+// MARK: - Menu bar icon
+
+/// A small full-colour rainbow drawn in code, so it looks the same on every Mac.
+func rainbowMenuBarImage() -> NSImage {
+    let size = NSSize(width: 22, height: 16)
+    let image = NSImage(size: size, flipped: false) { _ in
+        let bands: [NSColor] = [
+            NSColor(srgbRed: 0.93, green: 0.20, blue: 0.24, alpha: 1),
+            NSColor(srgbRed: 1.00, green: 0.55, blue: 0.10, alpha: 1),
+            NSColor(srgbRed: 1.00, green: 0.82, blue: 0.10, alpha: 1),
+            NSColor(srgbRed: 0.20, green: 0.78, blue: 0.35, alpha: 1),
+            NSColor(srgbRed: 0.15, green: 0.55, blue: 1.00, alpha: 1),
+            NSColor(srgbRed: 0.55, green: 0.30, blue: 0.95, alpha: 1),
+        ]
+        let centre = NSPoint(x: 11, y: 2)
+        let outer: CGFloat = 10, width: CGFloat = 1.5
+        for (i, c) in bands.enumerated() {
+            let path = NSBezierPath()
+            path.appendArc(withCenter: centre, radius: outer - CGFloat(i) * width - width / 2,
+                           startAngle: 0, endAngle: 180)
+            path.lineWidth = width
+            c.setStroke()
+            path.stroke()
+        }
+        return true
+    }
+    image.isTemplate = false
+    return image
+}
+
+// MARK: - Lighting modes
 
 enum Mode: Equatable {
     case monitor, off, rainbow
@@ -31,42 +65,95 @@ enum Mode: Equatable {
     case breathe(String)
 
     var label: String {
+        func name(_ h: String) -> String { presets.first { $0.hex == h }?.name ?? "#\(h)" }
         switch self {
-        case .monitor: return "Monitor menu"
+        case .monitor: return "Monitor's own settings"
         case .off: return "Off"
         case .rainbow: return "Rainbow"
-        case .solid(let h): return presets.first { $0.hex == h }?.name ?? "#\(h)"
-        case .breathe(let h): return "Breathe " + (presets.first { $0.hex == h }?.name ?? "#\(h)")
+        case .solid(let h): return name(h)
+        case .breathe(let h): return "Breathe, " + name(h)
+        }
+    }
+
+    var stored: String {
+        switch self {
+        case .monitor: return "monitor"
+        case .off: return "off"
+        case .rainbow: return "rainbow"
+        case .solid(let h): return "solid:" + h
+        case .breathe(let h): return "breathe:" + h
+        }
+    }
+
+    init(stored: String) {
+        let parts = stored.split(separator: ":", maxSplits: 1).map(String.init)
+        switch (parts.first ?? "", parts.count > 1 ? parts[1] : "") {
+        case ("off", _): self = .off
+        case ("rainbow", _): self = .rainbow
+        case ("solid", let h) where h.count == 6: self = .solid(h)
+        case ("breathe", let h) where h.count == 6: self = .breathe(h)
+        default: self = .monitor
         }
     }
 }
 
+// MARK: - Controller
+
 @MainActor
 final class Lights: ObservableObject {
     @Published var connected = false
-    @Published var mode: Mode = .monitor
-    @Published var custom: Color = .white
-    @Published var brightness: Double = 100
+    @Published var mode: Mode
+    @Published var custom: Color
+    @Published var brightness: Double
     @Published var message: String?
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private var effect: Process?
+    private let defaults = UserDefaults.standard
+    private let tool: URL?
 
-    init() { refresh() }
+    init() {
+        tool = Lights.findTool()
+        mode = Mode(stored: defaults.string(forKey: "mode") ?? "monitor")
+        custom = color(fromHex: defaults.string(forKey: "custom") ?? "FFFFFF")
+        let b = defaults.double(forKey: "brightness")
+        brightness = b == 0 ? 100 : b
+        refresh()
+        // Bring back whatever the user last chose, for example after a restart.
+        if connected, mode != .monitor { apply(mode) }
+
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                // The monitor can reset its lighting when it wakes, so put ours back.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    MainActor.assumeIsolated { self?.wake() }
+                }
+            }
+        }
+    }
+
+    private static func findTool() -> URL? {
+        let candidates = [
+            Bundle.main.url(forAuxiliaryExecutable: "evnia"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/evnia"),
+            URL(fileURLWithPath: "/usr/local/bin/evnia"),
+        ]
+        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
 
     @discardableResult
     private func run(_ args: [String]) -> (code: Int32, output: String) {
+        guard let tool else { return (-1, "The evnia tool is missing from the app. Please reinstall Evnia Lights.") }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: evniaPath)
+        p.executableURL = tool
         p.arguments = args
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
-        do { try p.run() } catch {
-            return (-1, "Could not run \(evniaPath). Run 'make install' in ~/Developer/evnia-lights.")
-        }
-        p.waitUntilExit()
+        do { try p.run() } catch { return (-1, "Could not run the evnia tool: \(error.localizedDescription)") }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
         let out = (String(data: data, encoding: .utf8) ?? "")
             .replacingOccurrences(of: "evnia: ", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -74,13 +161,22 @@ final class Lights: ObservableObject {
     }
 
     func refresh() {
+        let wasConnected = connected
         let r = run(["probe"])
         connected = r.code == 0
-        if r.code == 0 {
-            if message?.contains("not found") == true { message = nil }
+        if connected {
+            if message?.contains("not found") == true || message?.contains("not connected") == true { message = nil }
+            if !wasConnected, effect == nil, mode != .monitor, mode != .off { apply(mode) }
+        } else if r.code == 1 {
+            message = "Monitor lighting not connected. Connect the monitor's USB upstream port to this Mac, then press the refresh arrow."
         } else {
-            message = "Lighting controller not found. Connect the monitor's USB upstream port to this Mac."
+            message = r.output
         }
+    }
+
+    private func wake() {
+        refresh()
+        if connected, mode != .monitor { apply(mode) }
     }
 
     func stopEffect() {
@@ -105,38 +201,64 @@ final class Lights: ObservableObject {
         }
     }
 
-    func reapply() {
+    func applyCustom() {
+        let h = hex(from: custom)
+        defaults.set(h, forKey: "custom")
+        apply(.solid(h))
+    }
+
+    func brightnessChanged() {
+        defaults.set(brightness, forKey: "brightness")
         switch mode {
         case .solid, .rainbow, .breathe: apply(mode)
         default: break
         }
     }
 
+    private func remember(_ m: Mode) {
+        mode = m
+        defaults.set(m.stored, forKey: "mode")
+    }
+
     private func oneShot(_ args: [String], _ newMode: Mode) {
         let r = run(args)
         if r.code == 0 {
-            mode = newMode
+            remember(newMode)
             connected = true
             message = nil
         } else {
-            message = r.output
+            message = r.output.isEmpty ? "The monitor didn't accept that change." : r.output
             if r.output.contains("not found") { connected = false }
         }
     }
 
     private func startEffect(_ args: [String], _ newMode: Mode) {
         refresh()
-        guard connected else { return }
+        guard connected, let tool else { return }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: evniaPath)
+        p.executableURL = tool
         p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { [weak self] proc in
+            // A clean stop (we asked it to) exits 0; anything else means the monitor dropped off.
+            guard proc.terminationStatus != 0 else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.effect === proc else { return }
+                    self.effect = nil
+                    self.connected = false
+                    self.message = "Lost contact with the monitor lighting. Press the refresh arrow to reconnect."
+                }
+            }
+        }
         do {
             try p.run()
             effect = p
-            mode = newMode
+            remember(newMode)
             message = nil
         } catch {
-            message = "Could not start the effect."
+            message = "Could not start the effect: \(error.localizedDescription)"
         }
     }
 
@@ -144,7 +266,7 @@ final class Lights: ObservableObject {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            message = "Could not change the login setting: \(error.localizedDescription)"
+            message = "Could not change the login setting. Move Evnia Lights to your Applications folder and try again."
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
@@ -155,6 +277,8 @@ final class Lights: ObservableObject {
     }
 }
 
+// MARK: - Panel
+
 struct Panel: View {
     @EnvironmentObject var lights: Lights
     private let columns = Array(repeating: GridItem(.fixed(30), spacing: 8), count: 6)
@@ -163,7 +287,7 @@ struct Panel: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Circle().fill(lights.connected ? Color.green : Color.red).frame(width: 8, height: 8)
-                Text(lights.connected ? "Evnia lighting connected" : "Evnia lighting not connected")
+                Text(lights.connected ? "Monitor lighting connected" : "Monitor lighting not connected")
                     .font(.headline)
                 Spacer()
                 Button { lights.refresh() } label: { Image(systemName: "arrow.clockwise") }
@@ -176,37 +300,39 @@ struct Panel: View {
             Text("Colour").font(.subheadline.bold())
             LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                 ForEach(presets, id: \.hex) { p in
+                    let selected = lights.mode == .solid(p.hex)
                     Button { lights.apply(.solid(p.hex)) } label: {
                         RoundedRectangle(cornerRadius: 6).fill(color(fromHex: p.hex))
                             .frame(width: 30, height: 30)
                             .overlay(RoundedRectangle(cornerRadius: 6)
-                                .stroke(lights.mode == .solid(p.hex) ? Color.primary : Color.secondary.opacity(0.4),
-                                        lineWidth: lights.mode == .solid(p.hex) ? 2 : 1))
+                                .stroke(selected ? Color.primary : Color.secondary.opacity(0.4),
+                                        lineWidth: selected ? 2 : 1))
                     }
                     .buttonStyle(.plain).help(p.name)
                 }
             }
             HStack {
-                ColorPicker("Custom", selection: $lights.custom, supportsOpacity: false)
-                Button("Apply") { lights.apply(.solid(hex(from: lights.custom))) }
+                ColorPicker("Custom colour", selection: $lights.custom, supportsOpacity: false)
+                Spacer()
+                Button("Apply") { lights.applyCustom() }
             }
 
             Text("Brightness \(Int(lights.brightness))%").font(.subheadline.bold())
             Slider(value: $lights.brightness, in: 5...100, step: 5) { editing in
-                if !editing { lights.reapply() }
+                if !editing { lights.brightnessChanged() }
             }
 
             Text("Effects").font(.subheadline.bold())
             HStack {
                 Button("Rainbow") { lights.apply(.rainbow) }
                 Button("Breathe") { lights.apply(.breathe(currentHex())) }
-                    .help("Slow pulse in the current colour")
+                    .help("A slow pulse in the current colour")
             }
 
             HStack {
                 Button("Lights off") { lights.apply(.off) }
-                Button("Monitor menu") { lights.apply(.monitor) }
-                    .help("Hand lighting back to the monitor's own settings")
+                Button("Monitor's own settings") { lights.apply(.monitor) }
+                    .help("Give the lighting back to the monitor's on-screen menu")
             }
 
             if let m = lights.message {
@@ -218,11 +344,15 @@ struct Panel: View {
             Toggle("Open at login", isOn: Binding(
                 get: { lights.launchAtLogin },
                 set: { lights.setLaunchAtLogin($0) }))
-            Button("Quit Evnia Lights") { lights.quit() }
+            HStack {
+                Button("Help") { NSWorkspace.shared.open(projectURL) }
+                Spacer()
+                Button("Quit") { lights.quit() }
+            }
         }
         .padding(14)
-        .frame(width: 270)
-        .disabled(false)
+        .frame(width: 280)
+        .onAppear { lights.refresh() }
     }
 
     private func currentHex() -> String {
@@ -233,15 +363,27 @@ struct Panel: View {
     }
 }
 
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var lights: Lights?
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { lights?.stopEffect() }
+    }
+}
+
 @main
 struct EvniaLightsApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var lights = Lights()
 
     var body: some Scene {
         MenuBarExtra {
-            Panel().environmentObject(lights)
+            Panel()
+                .environmentObject(lights)
+                .onAppear { delegate.lights = lights }
         } label: {
-            Image(systemName: "lightbulb.fill")
+            Image(nsImage: rainbowMenuBarImage())
         }
         .menuBarExtraStyle(.window)
     }

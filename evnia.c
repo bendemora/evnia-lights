@@ -1,6 +1,6 @@
 // evnia: control the Ambiglow LEDs on a Philips Evnia 49M2C8900 from macOS.
 //
-// Protocol (reverse-engineered by Tomas Franzen, github.com/tomasf/evnia, MIT):
+// Protocol (reverse-engineered by @tomasf, github.com/tomasf/evnia, MIT):
 //   ENE KB7730 LED controller, USB 0CF2:B201, vendor control transfers on EP0.
 //   Write: bmRequestType 0x40, bRequest 0x80, wValue 0, wIndex = register.
 //   Read:  bmRequestType 0xC0, bRequest 0x81, wValue 0, wIndex = register.
@@ -23,6 +23,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef EVNIA_VERSION
+#define EVNIA_VERSION "dev"
+#endif
 
 #define EVNIA_VID 0x0CF2
 #define EVNIA_PID 0xB201
@@ -266,6 +270,7 @@ static void usage(void) {
          "  evnia breathe <name|RRGGBB> [-b 0-100] slow pulse until Ctrl-C\n"
          "  evnia release                          hand lighting back to the monitor menu\n"
          "  evnia probe                            check the controller is reachable\n"
+         "  evnia --version                        show the version\n"
          "\n"
          "Colour names: white warm red orange yellow green cyan blue purple pink magenta");
 }
@@ -373,6 +378,8 @@ static int cmd_animate(int argc, char **argv, int breathe) {
 int main(int argc, char **argv) {
     if (argc < 2) { usage(); return 2; }
     const char *c = argv[1];
+    if (!strcmp(c, "--version") || !strcmp(c, "version")) { puts("evnia " EVNIA_VERSION); return 0; }
+    if (!strcmp(c, "help") || !strcmp(c, "--help") || !strcmp(c, "-h")) { usage(); return 0; }
     if (!strcmp(c, "color") || !strcmp(c, "colour")) return cmd_color(argc, argv);
     if (!strcmp(c, "off")) return cmd_off();
     if (!strcmp(c, "release")) return cmd_release();
