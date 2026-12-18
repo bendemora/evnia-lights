@@ -1,2 +1,4 @@
 evnia
-Evnia Lights.app/
+build/
+*.app/
+.DS_Store
