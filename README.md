@@ -27,7 +27,7 @@ It is free, open source and unofficial. It is not made, supported or endorsed by
 
 ## Install
 
-1. Download the latest `Evnia-Lights-<version>.dmg` from the [Releases page](https://github.com/bendemora/evnia-lights/releases/latest).
+1. Download the latest `Evnia-Lights-<version>.dmg` from the [Releases page](https://github.com/bendemora/evnia-lights/releases).
 2. Open the DMG and drag **Evnia Lights** onto the **Applications** folder.
 3. Open **Evnia Lights** from your Applications folder.
 
