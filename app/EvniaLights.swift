@@ -6,6 +6,7 @@ import ServiceManagement
 import SwiftUI
 
 let projectURL = URL(string: "https://github.com/bendemora/evnia-lights")!
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
 
 // MARK: - Colours
 
@@ -108,6 +109,19 @@ final class Lights: ObservableObject {
     @Published var message: String?
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
 
+    // Home Assistant (MQTT) settings and status.
+    @Published var haEnabled: Bool
+    @Published var haHost: String
+    @Published var haPort: String
+    @Published var haUser: String
+    @Published var haPassword: String
+    @Published var haTLS: Bool
+    @Published var haStatus: MQTTClient.Status = .disconnected
+    @Published var haShowSettings = false
+    let mqtt = MQTTClient()
+    let deviceID: String
+    private(set) var lastColour: String
+
     private var effect: Process?
     private let defaults = UserDefaults.standard
     private let tool: URL?
@@ -118,9 +132,25 @@ final class Lights: ObservableObject {
         custom = color(fromHex: defaults.string(forKey: "custom") ?? "FFFFFF")
         let b = defaults.double(forKey: "brightness")
         brightness = b == 0 ? 100 : b
+        lastColour = defaults.string(forKey: "lastColour") ?? "FFFFFF"
+
+        if let id = defaults.string(forKey: "deviceID") {
+            deviceID = id
+        } else {
+            deviceID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+            defaults.set(deviceID, forKey: "deviceID")
+        }
+        haEnabled = defaults.bool(forKey: "haEnabled")
+        haHost = defaults.string(forKey: "haHost") ?? ""
+        haPort = defaults.string(forKey: "haPort") ?? "1883"
+        haUser = defaults.string(forKey: "haUser") ?? ""
+        haTLS = defaults.bool(forKey: "haTLS")
+        haPassword = Keychain.password()
+
         refresh()
         // Bring back whatever the user last chose, for example after a restart.
         if connected, mode != .monitor { apply(mode) }
+        haSetUp()
 
         let ws = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
@@ -164,6 +194,7 @@ final class Lights: ObservableObject {
         let wasConnected = connected
         let r = run(["probe"])
         connected = r.code == 0
+        if connected != wasConnected { haPublishAvailability() }
         if connected {
             if message?.contains("not found") == true || message?.contains("not connected") == true { message = nil }
             if !wasConnected, effect == nil, mode != .monitor, mode != .off { apply(mode) }
@@ -175,6 +206,7 @@ final class Lights: ObservableObject {
     }
 
     private func wake() {
+        haReconnectIfNeeded()
         refresh()
         if connected, mode != .monitor { apply(mode) }
     }
@@ -218,6 +250,13 @@ final class Lights: ObservableObject {
     private func remember(_ m: Mode) {
         mode = m
         defaults.set(m.stored, forKey: "mode")
+        switch m {
+        case .solid(let h), .breathe(let h):
+            lastColour = h
+            defaults.set(h, forKey: "lastColour")
+        default: break
+        }
+        haPublishState()
     }
 
     private func oneShot(_ args: [String], _ newMode: Mode) {
@@ -248,6 +287,7 @@ final class Lights: ObservableObject {
                     guard let self, self.effect === proc else { return }
                     self.effect = nil
                     self.connected = false
+                    self.haPublishAvailability()
                     self.message = "Lost contact with the monitor lighting. Press the refresh arrow to reconnect."
                 }
             }
@@ -273,7 +313,9 @@ final class Lights: ObservableObject {
 
     func quit() {
         stopEffect()
-        NSApp.terminate(nil)
+        haGoOffline()
+        // Give the "offline" message a moment to reach Home Assistant.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
     }
 }
 
@@ -341,6 +383,10 @@ struct Panel: View {
 
             Divider()
 
+            HomeAssistantSection()
+
+            Divider()
+
             Toggle("Open at login", isOn: Binding(
                 get: { lights.launchAtLogin },
                 set: { lights.setLaunchAtLogin($0) }))
@@ -386,5 +432,52 @@ struct EvniaLightsApp: App {
             Image(nsImage: rainbowMenuBarImage())
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+// MARK: - Home Assistant section
+
+struct HomeAssistantSection: View {
+    @EnvironmentObject var lights: Lights
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Share with Home Assistant", isOn: Binding(
+                get: { lights.haEnabled },
+                set: { on in
+                    lights.haEnabled = on
+                    if on && lights.haHost.isEmpty { lights.haShowSettings = true }
+                    lights.haApplySettings()
+                }))
+            if lights.haEnabled {
+                HStack(spacing: 6) {
+                    Circle().fill(statusColour).frame(width: 7, height: 7)
+                    Text(lights.haStatusText).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                DisclosureGroup("MQTT broker settings", isExpanded: $lights.haShowSettings) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("Broker address, e.g. homeassistant.local", text: $lights.haHost)
+                        HStack {
+                            TextField("Port", text: $lights.haPort).frame(width: 60)
+                            Toggle("Use TLS", isOn: $lights.haTLS)
+                        }
+                        TextField("Username", text: $lights.haUser)
+                        SecureField("Password", text: $lights.haPassword)
+                        Button("Save and connect") { lights.haApplySettings() }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .padding(.top, 4)
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private var statusColour: Color {
+        switch lights.haStatus {
+        case .connected: return .green
+        case .connecting: return .yellow
+        default: return .red
+        }
     }
 }
